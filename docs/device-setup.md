@@ -20,6 +20,8 @@ adb -s "$DEVICE_SERIAL" shell id
 
 目前未核实到适用于 TG_S2 原厂锁定机的厂商解锁流程。也没有在未经修改且 ADB 不可用的 TG_S2 上验证从出厂状态安装。因此先用上一节确认 ADB。条件满足后直接按 README 构建和安装两个 APK，后续步骤无需运行 `su`。
 
+这台 TG_S2 的引导锁状态、原始分区核验、Magisk 安装和恢复记录见 [TG_S2（CCL）解锁与 root 实测记录](tg-s2-unlock-root.md)。
+
 另一台设备的实测过程见 [CC10 电池版解锁和 Magisk root](cc10-unlock-root.md)。CC10（`AILABS_S7`）与本项目的 TG_S2 是不同设备，不能混用启动镜像；该记录也不代表项目应用已在 CC10 上验证兼容。
 
 ## 翻页时钟和夜间黑屏
