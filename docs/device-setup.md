@@ -18,7 +18,7 @@ adb -s "$DEVICE_SERIAL" shell id
 
 对于厂商明确支持解锁的设备，标准流程是备份个人资料，按厂商流程解锁引导程序，从与正在运行的固件版本匹配的可信镜像取得正确的引导镜像，在本机用 Magisk 修补，再按该型号支持的方式安装并验证。引导解锁通常会清除用户数据。[Android 引导解锁说明](https://source.android.com/docs/core/architecture/bootloader/locking_unlocking) · [Magisk 官方安装说明](https://topjohnwu.github.io/Magisk/install.html)
 
-目前未核实到适用于 TG_S2 原厂锁定机的厂商解锁流程。也没有在未经修改且 ADB 不可用的 TG_S2 上验证从出厂状态安装。因此先用上一节确认 ADB。条件满足后直接按 README 构建和安装两个 APK，后续步骤无需运行 `su`。
+目前未核实到适用于 TG_S2 原厂锁定机的厂商公开解锁流程。这台样机保留了锁定前后的分区备份及解锁后的验证记录；最终写入命令的完整历史日志未保存。安装项目应用前先确认 ADB，满足条件后按 README 构建和安装两个 APK，后续步骤无需运行 `su`。
 
 这台 TG_S2 的引导锁状态、原始分区核验、Magisk 安装和恢复记录见 [TG_S2（CCL）解锁与 root 实测记录](tg-s2-unlock-root.md)。
 
