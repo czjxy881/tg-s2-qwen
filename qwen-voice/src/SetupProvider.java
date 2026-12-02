@@ -6,10 +6,14 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
@@ -30,11 +34,29 @@ public final class SetupProvider extends ContentProvider {
 
     @Override public boolean onCreate() { return true; }
 
-    @Override public synchronized Bundle call(String method, String value, Bundle extras) {
+    private static void requireAuthorizedShell() {
         int uid = Binder.getCallingUid();
         if (uid != 2000 && uid != 0) {
-            throw new SecurityException("USB provisioning requires the authorized Android shell");
+            throw new SecurityException("This operation requires the authorized Android shell");
         }
+    }
+
+    @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        requireAuthorizedShell();
+        if (!"/conversation-log".equals(uri.getPath()) || !"r".equals(mode)) {
+            throw new FileNotFoundException("Only read access to the conversation log is supported");
+        }
+        File log = ConversationLog.file(getContext());
+        try {
+            log.createNewFile();
+        } catch (IOException failure) {
+            throw new FileNotFoundException("Could not create the conversation log");
+        }
+        return ParcelFileDescriptor.open(log, ParcelFileDescriptor.MODE_READ_ONLY);
+    }
+
+    @Override public synchronized Bundle call(String method, String value, Bundle extras) {
+        requireAuthorizedShell();
         Bundle result = new Bundle();
         try {
             if ("prepare".equals(method)) {
@@ -44,7 +66,15 @@ public final class SetupProvider extends ContentProvider {
                 getContext().startForegroundService(new android.content.Intent(getContext(), WakeService.class));
                 result.putBoolean("configured", true);
             } else if ("status".equals(method)) {
+                result.putBoolean("qq_picker_connected", QQTrackPicker.isConnected());
+                result.putBoolean("weather_location_configured", LocalWeather.configured(getContext()));
                 result.putBoolean("configured", VoiceCredentials.read(getContext()) != null);
+                result.putLong("conversation_log_bytes", ConversationLog.file(getContext()).length());
+                String logError = ConversationLog.lastWriteError();
+                if (logError != null) result.putString("conversation_log_error", logError);
+            } else if ("set-weather-location".equals(method)) {
+                LocalWeather.configure(getContext(), value);
+                result.putBoolean("weather_location_configured", true);
             } else {
                 throw new IllegalArgumentException("Unsupported configuration action");
             }

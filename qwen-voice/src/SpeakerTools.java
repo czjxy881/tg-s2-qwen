@@ -1,5 +1,6 @@
 package local.tgs2.qwenvoice;
 
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
@@ -13,11 +14,16 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 
 final class SpeakerTools {
     static final String PLAY_MUSIC = "play_music";
     static final String PLAY_MUSIC_SELECTION = "play_music_selection";
+    static final String PLAY_MUSIC_FAVORITES = "play_music_favorites";
     static final String CONTROL_MUSIC = "control_music";
+    private static final String MUSIC_SLEEP_TIMER = "music_sleep_timer";
+    private static final String POMODORO_TIMER = "pomodoro_timer";
+    private static final String RANDOM_DRAW = "random_draw";
     private static final String SET_VOLUME = "set_volume";
     private static final String QQ_HD = QQTrackPicker.QQ;
     private static final int MAX_CANDIDATES = 10;
@@ -41,6 +47,27 @@ final class SpeakerTools {
             .put("adjust_by", property("integer", "增减的百分点。大一点用 10，小一点用 -10。"));
         JSONObject transport = new JSONObject().put("action", property("string", "对当前 QQ 音乐播放队列执行的操作。")
             .put("enum", new JSONArray().put("resume").put("pause").put("stop").put("next").put("previous")));
+        JSONObject sleepTimer = new JSONObject()
+            .put("action", property("string", "设置、查询或取消 QQ 音乐定时停止。")
+                .put("enum", new JSONArray().put("create").put("query").put("cancel")))
+            .put("seconds", property("integer", "设置时填写用户指定的总秒数。"));
+        JSONObject pomodoro = new JSONObject()
+            .put("action", property("string", "开始专注、开始休息、查询或取消番茄钟。")
+                .put("enum", new JSONArray().put("focus").put("break").put("query").put("cancel")))
+            .put("seconds", property("integer", "用户指定时填写总秒数。省略时专注 25 分钟，休息 5 分钟。"));
+        JSONObject draw = new JSONObject()
+            .put("action", property("string", "抛硬币、掷六面骰子或从选项中抽一个。")
+                .put("enum", new JSONArray().put("coin").put("dice").put("choose")))
+            .put("choices", property("array", "抽签时逐项填写用户明确给出的 2 至 12 个选项。")
+                .put("items", new JSONObject().put("type", "string")));
+        JSONObject localWeather = new JSONObject()
+            .put("period", property("string", "用户要查询的时间，未说明时用今天。")
+                .put("enum", new JSONArray().put("现在").put("昨天").put("今天").put("明天").put("后天").put("未来一周")))
+            .put("compare_with", property("string", "明确要求比较两个日期时，在同一次调用里填写另一个日期。其他情况下省略。")
+                .put("enum", new JSONArray().put("昨天").put("今天").put("明天").put("后天")))
+            .put("detail", property("string", "用户关心的天气项目。需要带伞时用降雨，普通天气问询用概况。")
+                .put("enum", new JSONArray().put("概况").put("降雨").put("气温").put("最高气温")
+                    .put("最低气温").put("空气质量").put("风力")));
         JSONObject nativeRequest = new JSONObject()
             .put("category", property("string", "home 为已绑定家电，timer 为倒计时，alarm 为闹钟。")
                 .put("enum", new JSONArray().put("home").put("timer").put("alarm")))
@@ -50,13 +77,20 @@ final class SpeakerTools {
             .put("label", property("string", "新建、查询、取消倒计时时填用户明确说的名称，例如煮面、烧水，只填名称。没有名称时省略。"))
             .put("all", property("boolean", "只有用户明确说取消所有倒计时时填 true。"))
             .put("target_quote", property("string", "家电操作逐字填写用户本轮说出的设备或场景名称，例如灯。倒计时、闹钟填空字符串。"))
-            .put("request", property("string", "一句可直接执行的中文指令，保留用户说的房间、设备、时间、动作或查询。"));
+            .put("request", property("string", "一句可直接执行的中文指令。保留用户说的房间、设备、时间、动作或查询。没说房间就直接保留原话，比如‘开灯’。"));
         return new JSONArray()
             .put(function(PLAY_MUSIC, "在 QQ 音乐 HD 播放一首明确指定的歌曲。", music, new JSONArray()))
             .put(function(PLAY_MUSIC_SELECTION, "从符合用户全部条件的候选中筛选并在 QQ 音乐 HD 连续播放。",
                 selection, new JSONArray().put("title").put("tracks")))
-            .put(function(CONTROL_MUSIC, "让 QQ 音乐 HD 放音乐、继续、暂停、停止或切歌。没有指定歌曲的放音乐使用 resume。", transport, new JSONArray().put("action")))
+            .put(function(PLAY_MUSIC_FAVORITES, "播放当前 QQ 音乐 HD 账号在「我的收藏 → 歌曲」中收藏的歌曲。适用「播放我收藏的歌」「播放我喜欢的音乐」。",
+                new JSONObject(), new JSONArray()))
+            .put(function(CONTROL_MUSIC, "对 QQ 音乐 HD 当前队列执行播放、继续、暂停、停止或切歌。未指定歌曲、选歌条件或收藏的普通放音乐使用 resume。", transport, new JSONArray().put("action")))
+            .put(function(MUSIC_SLEEP_TIMER, "像‘二十分钟后停歌’这样设置 QQ 音乐的睡眠定时，也可查询或取消。", sleepTimer, new JSONArray().put("action")))
+            .put(function(POMODORO_TIMER, "开始、查询或取消番茄钟，支持专注和休息。", pomodoro, new JSONArray().put("action")))
+            .put(function(RANDOM_DRAW, "真实随机抛硬币、掷骰子或从用户给出的选项中抽签。", draw, new JSONArray().put("action")))
             .put(function(SET_VOLUME, "改变音箱媒体音量。只填 percent 或 adjust_by 其中一个。", volume, new JSONArray()))
+            .put(function(NativeGenie.LOCAL_WEATHER, "一次查音箱所在地的天气，支持两个日期的温差和穿衣建议。指定其他城市时使用联网查询。",
+                localWeather, new JSONArray().put("period").put("detail")))
             .put(function(NativeGenie.TOOL, "使用音箱执行或查询家电、倒计时、闹钟。家电和闹钟由原生助手播报。倒计时返回实际执行结果，请简短读出。",
                 nativeRequest, new JSONArray().put("category").put("operation").put("request").put("target_quote")));
     }
@@ -73,6 +107,11 @@ final class SpeakerTools {
         return new JSONObject().put("type", type).put("description", description);
     }
 
+    static boolean isMusicTool(String name) {
+        return PLAY_MUSIC.equals(name) || PLAY_MUSIC_SELECTION.equals(name)
+            || PLAY_MUSIC_FAVORITES.equals(name) || CONTROL_MUSIC.equals(name);
+    }
+
     static JSONObject execute(Context context, String name, String arguments) throws JSONException {
         JSONObject args;
         try {
@@ -80,18 +119,47 @@ final class SpeakerTools {
         } catch (JSONException invalid) {
             return result(false, "工具参数格式无效");
         }
+        if (isMusicTool(name)) {
+            QQPlaybackStart.cancel();
+            QQTrackPicker.cancelSelection();
+        }
         switch (name) {
-            case PLAY_MUSIC: return playMusic(args);
-            case PLAY_MUSIC_SELECTION: return playSelection(args);
+            case PLAY_MUSIC: return playMusic(context, args);
+            case PLAY_MUSIC_SELECTION: return playSelection(context, args);
+            case PLAY_MUSIC_FAVORITES: return playFavorites(context);
             case CONTROL_MUSIC: return controlMusic(context, args.optString("action"));
+            case MUSIC_SLEEP_TIMER: return CountdownReceiver.executePreset(context, args, true);
+            case POMODORO_TIMER: return CountdownReceiver.executePreset(context, args, false);
+            case RANDOM_DRAW: return randomDraw(args);
             case SET_VOLUME: return setVolume(context.getSystemService(AudioManager.class), args);
             default: return result(false, "此工具暂未接入音箱");
         }
     }
 
+    private static JSONObject randomDraw(JSONObject args) throws JSONException {
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        switch (args.optString("action")) {
+            case "coin": return result(true, random.nextBoolean() ? "抛到了正面。" : "抛到了反面。");
+            case "dice": return result(true, "掷出了" + random.nextInt(1, 7) + "点。");
+            case "choose":
+                JSONArray choices = args.optJSONArray("choices");
+                if (choices == null || choices.length() < 2 || choices.length() > 12) {
+                    return result(false, "请给我 2 到 12 个选项。");
+                }
+                List<String> unique = new ArrayList<>();
+                for (int i = 0; i < choices.length(); i++) {
+                    if (!(choices.get(i) instanceof String)) return result(false, "选项需要是文字。");
+                    String item = choices.getString(i).trim();
+                    if (item.isEmpty() || item.length() > 60 || item.contains("\n")) return result(false, "请给我简短的选项。");
+                    if (!unique.contains(item)) unique.add(item);
+                }
+                if (unique.size() < 2) return result(false, "请给我至少两个不同的选项。");
+                return result(true, "抽到的是" + unique.get(random.nextInt(unique.size())) + "。");
+            default: return result(false, "可以抛硬币、掷骰子，或从给出的选项中抽一个。");
+        }
+    }
+
     private static JSONObject controlMusic(Context context, String action) throws JSONException {
-        QQTrackPicker.cancelSelection();
-        QQPlaybackStart.cancel();
         int mode;
         switch (action) {
             case "resume": mode = 0; break;
@@ -118,17 +186,25 @@ final class SpeakerTools {
         }
     }
 
-    private static JSONObject playMusic(JSONObject args) throws JSONException {
-        QQPlaybackStart.cancel();
+    private static JSONObject playFavorites(Context context) throws JSONException {
+        try {
+            return QQTrackPicker.requestFavorites() ? result(true, "正在打开 QQ 音乐的收藏歌曲")
+                : result(false, QQTrackPicker.unavailableMessage(context));
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            return result(false, "无法打开 QQ 音乐 HD 的收藏歌曲");
+        }
+    }
+
+    private static JSONObject playMusic(Context context, JSONObject args) throws JSONException {
         String song = args.optString("song", "").trim();
         String artist = args.optString("artist", "").trim();
         if ((song.isEmpty() && artist.isEmpty()) || song.length() + artist.length() > 140)
             return result(false, "请提供有效歌名或歌手");
         return QQTrackPicker.request(song, artist) ? result(true, "正在 QQ 音乐中点歌")
-            : result(false, "请在辅助功能中开启 QQ 音乐 HD 点歌");
+            : result(false, QQTrackPicker.unavailableMessage(context));
     }
 
-    private static JSONObject playSelection(JSONObject args) throws JSONException {
+    private static JSONObject playSelection(Context context, JSONObject args) throws JSONException {
         String artist = args.optString("artist").trim();
         String title = args.optString("title").trim();
         if (title.codePointCount(0, title.length()) > 28) title = title.substring(0, title.offsetByCodePoints(0, 28));
@@ -153,9 +229,8 @@ final class SpeakerTools {
             }
         }
         if (candidates.isEmpty()) return result(false, "没有可核对歌名和歌手的候选歌曲");
-        QQPlaybackStart.cancel();
         return QQTrackPicker.request(candidates, count, title) ? result(true, "正在 QQ 音乐中匹配并播放选曲")
-            : result(false, "请在辅助功能中开启 QQ 音乐 HD 点歌");
+            : result(false, QQTrackPicker.unavailableMessage(context));
     }
 
     private static JSONObject setVolume(AudioManager audio, JSONObject args) throws JSONException {

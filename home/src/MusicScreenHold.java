@@ -17,7 +17,7 @@ final class MusicScreenHold extends AudioManager.AudioPlaybackCallback {
     MusicScreenHold(Context context) {
         audio = context.getSystemService(AudioManager.class);
         PowerManager power = context.getSystemService(PowerManager.class);
-        screen = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK,
+        screen = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
             "local.tgs2.home:music-screen");
         screen.setReferenceCounted(false);
     }

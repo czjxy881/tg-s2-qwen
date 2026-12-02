@@ -86,6 +86,7 @@ public final class WakeService extends Service {
         if (when <= 0 || when > now || now - when > 1800 || (candidate != 0 && now - candidate <= 1800)
                 || (lastClaim != 0 && (now - lastClaim < 1100 || when <= lastClaim + 250))
                 || getSystemService(AudioManager.class).isMicrophoneMute()) return;
+        NativeGenie.cancelMusicDismissal();
         // On this firmware the native recorder may start just after wake arbitration.
         // Release it immediately, then again when handing the buffered command to Qwen.
         NativeGenie.takeVoiceTurn(this);

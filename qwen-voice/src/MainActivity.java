@@ -38,6 +38,8 @@ import org.json.JSONObject;
 
 import java.util.List;
 
+import okhttp3.Call;
+
 public class MainActivity extends Activity {
     private static final int BACKGROUND = Color.rgb(16, 22, 21);
     private static final int INK = Color.rgb(231, 239, 235);
@@ -46,6 +48,8 @@ public class MainActivity extends Activity {
     private static final int RECORD_REQUEST = 17;
     private static final int LEVEL_MIN_DB = -72;
     private static final int LEVEL_RANGE_DB = 60;
+    private static final long LISTEN_IDLE_MS = 14000;
+    private static final long TURN_STALL_MS = 45000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private Button action;
@@ -69,6 +73,9 @@ public class MainActivity extends Activity {
             stop("对话已结束");
             finish();
         }
+    };
+    private final Runnable dismissIfIdle = () -> {
+        if (dialog == null && !isFinishing()) finish();
     };
 
     @Override public void onCreate(Bundle bundle) {
@@ -121,8 +128,12 @@ public class MainActivity extends Activity {
     }
 
     private void resetIdle() {
+        resetIdle(LISTEN_IDLE_MS);
+    }
+
+    private void resetIdle(long timeoutMs) {
         main.removeCallbacks(idle);
-        if (fromWake) main.postDelayed(idle, 14000);
+        if (fromWake) main.postDelayed(idle, timeoutMs);
     }
 
     @Override protected void onStop() {
@@ -134,6 +145,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         main.removeCallbacks(idle);
+        main.removeCallbacks(dismissIfIdle);
         if (dialog != null) stop("对话已结束");
         if (caption != null) caption.close();
         super.onDestroy();
@@ -240,7 +252,8 @@ public class MainActivity extends Activity {
         stop(message);
         if (caption != null) {
             caption.set(message);
-            main.postDelayed(() -> { if (dialog == null && !isFinishing()) finish(); }, 4500);
+            main.removeCallbacks(dismissIfIdle);
+            main.postDelayed(dismissIfIdle, 4500);
         }
     }
 
@@ -271,6 +284,8 @@ public class MainActivity extends Activity {
     }
 
     private void begin(WakeMicrophone.Reader input) {
+        main.removeCallbacks(dismissIfIdle);
+        NativeGenie.cancelMusicDismissal();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, RECORD_REQUEST);
             return;
@@ -292,7 +307,7 @@ public class MainActivity extends Activity {
             return;
         }
 
-        Dialog next = new Dialog();
+        Dialog next = new Dialog(new ConversationLog(this, fromWake ? "wake_word" : "manual"));
         dialog = next;
         if (fromWake) WakeService.setHardwareDialog(true);
         if (action != null) action.setText("结束对话");
@@ -318,7 +333,7 @@ public class MainActivity extends Activity {
             .setOnAudioFocusChangeListener(change -> {
                 if (change < 0 && dialog != null) {
                     if (fromWake) Log.i(WakeService.TAG, "wake audio focus lost " + change);
-                    stop("音频被其他应用占用，对话已结束");
+                    fail("音频被其他应用占用，对话已结束");
                 }
             }, main).build();
         if (audioManager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return true;
@@ -351,7 +366,7 @@ public class MainActivity extends Activity {
         dialog = null;
         if (fromWake) WakeService.setHardwareDialog(false);
         if (current != null) {
-            current.connection.close();
+            current.connection.close(message);
             current.stopAudio();
         }
         releaseFocus();
@@ -364,7 +379,8 @@ public class MainActivity extends Activity {
     }
 
     private final class Dialog implements QwenRealtime.Events {
-        final QwenRealtime connection = new QwenRealtime(this);
+        final ConversationLog conversationLog;
+        final QwenRealtime connection;
         volatile VoiceAudio audio;
         volatile int receivedFrames;
         volatile boolean allAudioReceived;
@@ -372,10 +388,18 @@ public class MainActivity extends Activity {
         String currentUtterance = "";
         String confirmedUtterance = "";
         Runnable awaitingTranscript;
+        Call weatherLookup;
+        String weatherReply;
         boolean ready;
         boolean handledToolRequest;
         boolean wideReply;
         boolean responding;
+        boolean turnInProgress;
+
+        Dialog(ConversationLog conversationLog) {
+            this.conversationLog = conversationLog;
+            connection = new QwenRealtime(this, conversationLog);
+        }
 
         private void update(Runnable change) {
             main.post(() -> {
@@ -404,6 +428,8 @@ public class MainActivity extends Activity {
                 }),
                 speechCaptions == null ? null : this::showSpokenCaption,
                 () -> update(() -> {
+                    if (weatherLookup != null) return;
+                    turnInProgress = false;
                     finishCaption();
                     showStatus("正在听，可以继续问");
                     resetIdle();
@@ -414,9 +440,17 @@ public class MainActivity extends Activity {
         }
 
         private void stopAudio() {
+            cancelWeatherLookup();
+            cancelTranscriptWait();
             VoiceAudio streams = audio;
             audio = null;
             if (streams != null) streams.close();
+        }
+
+        private void cancelWeatherLookup() {
+            if (weatherLookup == null) return;
+            weatherLookup.cancel();
+            weatherLookup = null;
         }
 
         @Override public void onSpeechStarted() {
@@ -425,11 +459,9 @@ public class MainActivity extends Activity {
                 handledToolRequest = false;
                 currentUtterance = "";
                 confirmedUtterance = "";
-                if (awaitingTranscript != null) {
-                    main.removeCallbacks(awaitingTranscript);
-                    awaitingTranscript = null;
-                }
-                main.removeCallbacks(idle);
+                weatherReply = null;
+                turnInProgress = true;
+                resetIdle(TURN_STALL_MS);
                 answer.setLength(0);
                 wideReply = false;
                 responding = false;
@@ -449,6 +481,10 @@ public class MainActivity extends Activity {
                 streams.interruptPlayback();
             }
             update(() -> {
+                cancelWeatherLookup();
+                cancelTranscriptWait();
+                turnInProgress = false;
+                resetIdle();
                 if (speechCaptions != null) speechCaptions.reset();
                 showStatus("正在听");
             });
@@ -461,9 +497,10 @@ public class MainActivity extends Activity {
                 answer.setLength(0);
                 wideReply = false;
                 responding = true;
+                turnInProgress = true;
                 if (caption != null) caption.close();
                 if (speechCaptions != null) speechCaptions.reset();
-                main.removeCallbacks(idle);
+                resetIdle(TURN_STALL_MS);
                 showStatus("千问正在回复，可以插话");
             });
         }
@@ -471,6 +508,7 @@ public class MainActivity extends Activity {
         @Override public void onUserText(String text, boolean complete) {
             if (!text.isEmpty()) {
                 update(() -> {
+                    if (turnInProgress) resetIdle(TURN_STALL_MS);
                     currentUtterance = text;
                     if (complete) confirmedUtterance = text;
                     if (caption != null) {
@@ -490,6 +528,7 @@ public class MainActivity extends Activity {
                 return;
             }
             update(() -> {
+                if (turnInProgress) resetIdle(TURN_STALL_MS);
                 if (complete) {
                     answer.setLength(0);
                 }
@@ -516,8 +555,9 @@ public class MainActivity extends Activity {
         }
 
         private void showSpokenCaption(int playedFrames) {
-            if (dialog != this || !wideReply) return;
-            speechCaptions.follow(answer.toString(), playedFrames, receivedFrames, allAudioReceived);
+            if (dialog != this) return;
+            if (turnInProgress) resetIdle(TURN_STALL_MS);
+            if (wideReply) speechCaptions.follow(answer.toString(), playedFrames, receivedFrames, allAudioReceived);
         }
 
         private void finishCaption() {
@@ -530,25 +570,44 @@ public class MainActivity extends Activity {
             }
         }
 
-        private void delegate(String category, String command) {
+        private void delegate(String callId, String category, String command) {
             stop("正在交给天猫精灵");
             try {
                 NativeGenie.submit(MainActivity.this, command);
+                conversationLog.handoff(callId, command, true);
                 Log.i(WakeService.TAG, "delegated " + category);
+                if ("weather".equals(category)) RecentConversation.remember(
+                    confirmedUtterance.isEmpty() ? command : confirmedUtterance, "已请求音箱所在地的天气。");
                 showStatus("已交给天猫精灵");
                 if (fromWake) finish();
             } catch (RemoteException | RuntimeException unavailable) {
+                conversationLog.handoff(callId, command, false);
                 fail("无法确认原生助手是否收到指令");
             }
         }
 
-        private void delegateHousehold(String responseId, String callId, String requested, JSONObject args) {
+        private void cancelTranscriptWait() {
+            if (awaitingTranscript == null) return;
+            main.removeCallbacks(awaitingTranscript);
             awaitingTranscript = null;
-            if (dialog != this || !connection.isCurrentResponse(responseId)) return;
+        }
+
+        private void afterTranscript(String responseId, Runnable action) {
+            Runnable check = () -> {
+                awaitingTranscript = null;
+                if (dialog == this && connection.isCurrentResponse(responseId)) action.run();
+            };
+            if (confirmedUtterance.isEmpty()) {
+                awaitingTranscript = check;
+                main.postDelayed(check, 1800);
+            } else check.run();
+        }
+
+        private void delegateHousehold(String callId, String requested, JSONObject args) {
             String command = NativeGenie.householdCommand(confirmedUtterance, requested, args.optString("target_quote"),
                 "query".equals(args.optString("operation")));
             if (command != null) {
-                delegate("home", command);
+                delegate(callId, "home", command);
                 return;
             }
             Log.i(WakeService.TAG, "household request needs clarification");
@@ -559,10 +618,82 @@ public class MainActivity extends Activity {
             } catch (JSONException failure) { fail("请再说一次家电指令"); }
         }
 
+        private void sendWeatherResult(List<QwenRealtime.ToolCall> calls, String report, String unavailable) {
+            try {
+                JSONObject result = new JSONObject().put("ok", report != null);
+                weatherReply = report == null ? unavailable : report;
+                if (report == null) {
+                    result.put("message", unavailable);
+                } else {
+                    RecentConversation.remember(confirmedUtterance, report);
+                    result.put("weather_report", report).put("source", "Open-Meteo");
+                    Log.i(WakeService.TAG, "local weather report delivered");
+                }
+                for (QwenRealtime.ToolCall call : calls) connection.sendToolResult(call.id, result);
+                connection.continueAfterTools();
+            } catch (JSONException failure) { fail("天气结果暂时无法处理"); }
+        }
+
+        private void queryWeather(String responseId, List<QwenRealtime.ToolCall> calls) {
+            if (!LocalWeather.requested(confirmedUtterance)) {
+                sendWeatherResult(calls, null, "没听清要查的天气，请再说一次。");
+                return;
+            }
+            QwenRealtime.ToolCall call = calls.get(0);
+            try {
+                JSONObject args = new JSONObject(call.arguments);
+                LocalWeather.Comparison comparison = LocalWeather.comparison(args, confirmedUtterance);
+                if (comparison != null) {
+                    showStatus("正在对比" + comparison.primary.label + "和" + comparison.baseline.label + "的天气");
+                    weatherLookup = LocalWeather.compare(MainActivity.this, comparison, report -> update(() -> {
+                        if (!connection.isCurrentResponse(responseId) || weatherLookup == null) return;
+                        weatherLookup = null;
+                        sendWeatherResult(calls, report, "暂时取不到指定日期的本地气温，无法对比。");
+                    }));
+                    if (weatherLookup != null) return;
+                    if (comparison.explicit) {
+                        sendWeatherResult(calls, null, "音箱还没设置天气地区，暂时无法比较。");
+                        return;
+                    }
+                }
+                String nativeCommand = NativeGenie.weatherCommand(args);
+                if (nativeCommand != null && calls.size() == 1) {
+                    delegate(call.id, "weather", nativeCommand);
+                } else {
+                    sendWeatherResult(calls, null, "请再说一次要查的天气和日期。");
+                }
+            } catch (JSONException failure) { fail("天气工具参数暂时无法处理"); }
+        }
+
+        private void announceWeatherResult(String callId) {
+            String report = weatherReply;
+            boolean voiceActive = audio != null;
+            stop("本地天气");
+            if (reply != null) reply.setText(report);
+            if (speechCaptions != null) speechCaptions.showReport(report);
+            boolean submitted = false;
+            try { if (voiceActive) submitted = NativeGenie.speak(MainActivity.this, report); }
+            catch (RemoteException | RuntimeException | JSONException unavailable) {
+                Log.w(WakeService.TAG, "Native weather speech unavailable");
+            }
+            conversationLog.handoff(callId, report, submitted);
+            if (!submitted) showStatus("天气已显示，语音暂时不可用");
+            if (fromWake) main.postDelayed(dismissIfIdle, 20000);
+        }
+
         @Override public void onTools(String responseId, List<QwenRealtime.ToolCall> calls) {
             update(() -> {
                 if (!connection.isCurrentResponse(responseId) || calls.isEmpty()) return;
                 try {
+                    if (handledToolRequest && weatherReply != null) {
+                        announceWeatherResult(calls.get(0).id);
+                        return;
+                    }
+                    if (!handledToolRequest && calls.stream().allMatch(call -> NativeGenie.LOCAL_WEATHER.equals(call.name))) {
+                        handledToolRequest = true;
+                        afterTranscript(responseId, () -> queryWeather(responseId, calls));
+                        return;
+                    }
                     if (handledToolRequest || calls.size() > 1) {
                         boolean first = !handledToolRequest;
                         handledToolRequest = true;
@@ -590,22 +721,19 @@ public class MainActivity extends Activity {
                         if (command != null) {
                             String category = args.getString("category");
                             if ("home".equals(category)) {
-                                Runnable send = () -> delegateHousehold(responseId, call.id, command, args);
-                                if (confirmedUtterance.isEmpty()) {
-                                    awaitingTranscript = send;
-                                    main.postDelayed(send, 1800);
-                                } else send.run();
-                            } else delegate(category, command);
+                                afterTranscript(responseId, () -> delegateHousehold(call.id, command, args));
+                            } else delegate(call.id, category, command);
                             return;
                         }
                         connection.sendToolResult(call.id, new JSONObject().put("ok", false)
                             .put("message", "请核对指令的类型和内容"));
-                    } else if (SpeakerTools.PLAY_MUSIC.equals(call.name) || SpeakerTools.PLAY_MUSIC_SELECTION.equals(call.name)
-                            || SpeakerTools.CONTROL_MUSIC.equals(call.name)) {
+                    } else if (SpeakerTools.isMusicTool(call.name)) {
                         stop("正在交给 QQ 音乐 HD");
                         JSONObject result = SpeakerTools.execute(MainActivity.this, call.name, call.arguments);
+                        conversationLog.toolResult(call.id, result);
                         showStatus(result.optString("message"));
                         if (result.optBoolean("ok")) {
+                            NativeGenie.dismissMusicUi(MainActivity.this);
                             Log.i(WakeService.TAG, "delegated " + call.name);
                             if (fromWake) finish();
                         } else if (fromWake) fail(result.optString("message"));
@@ -615,7 +743,7 @@ public class MainActivity extends Activity {
                     }
                     connection.continueAfterTools();
                 } catch (JSONException failure) {
-                    stop("工具参数暂时无法处理");
+                    fail("工具参数暂时无法处理");
                 }
             });
         }

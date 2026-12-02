@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="local.tgs2.home" android:versionCode="14" android:versionName="1.13">
+    package="local.tgs2.home" android:versionCode="16" android:versionName="1.15">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="27" />
     <permission android:name="local.tgs2.home.permission.FIRMWARE_WAKE" android:protectionLevel="signature" />
     <uses-permission android:name="local.tgs2.home.permission.FIRMWARE_WAKE" />

@@ -7,7 +7,10 @@ import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.RemoteException;
+import android.util.Log;
 
 import org.json.JSONObject;
 import org.json.JSONArray;
@@ -15,9 +18,12 @@ import org.json.JSONException;
 
 final class NativeGenie {
     static final String TOOL = "delegate_to_genie";
+    static final String LOCAL_WEATHER = "get_local_weather";
     static final String PACKAGE = "com.alibaba.ailabs.genie.smartapp";
     private static final String AUTHORITY = "com.alibaba.ailabs.genie.assistant.provider";
     private static final Uri API = Uri.parse("content://" + AUTHORITY + "/GenieApi");
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static Runnable musicDismissal;
 
     static String command(JSONObject arguments) {
         String kind = arguments.optString("category");
@@ -36,6 +42,31 @@ final class NativeGenie {
         String text = arguments.optString("request").trim();
         if (text.isEmpty() || text.length() > 180 || text.contains("\n")) return null;
         return text;
+    }
+
+    static String weatherCommand(JSONObject arguments) {
+        String period = arguments.optString("period", "今天");
+        switch (period) {
+            case "现在":
+            case "昨天":
+            case "今天":
+            case "明天":
+            case "后天":
+            case "未来一周":
+                break;
+            default:
+                return null;
+        }
+        switch (arguments.optString("detail", "概况")) {
+            case "概况": return period + "天气怎么样";
+            case "降雨": return period + "会下雨吗";
+            case "气温": return period + "的气温是多少";
+            case "最高气温": return period + "的最高气温是多少";
+            case "最低气温": return period + "的最低气温是多少";
+            case "空气质量": return period + "的空气质量怎么样";
+            case "风力": return period + "的风力有多大";
+            default: return null;
+        }
     }
 
     // Send the user's heard wording, including questions and negation, to the paired-device executor.
@@ -59,6 +90,11 @@ final class NativeGenie {
 
     private static String compact(String value) {
         return value.replaceAll("[的\\p{P}\\p{Z}\\s]+", "").toLowerCase(java.util.Locale.ROOT);
+    }
+
+    static boolean isRetryPrompt(String transcript) {
+        String words = compact(transcript).replaceFirst("^天猫精灵", "");
+        return words.startsWith("主人我没有听清") || words.startsWith("主人我没听清");
     }
 
     private static ContentProviderClient open(Context context) {
@@ -121,11 +157,35 @@ final class NativeGenie {
         try (ContentProviderClient client = open(context)) { client.insert(API, values); }
     }
 
+    static void dismissMusicUi(Context context) {
+        cancelMusicDismissal();
+        Context app = context.getApplicationContext();
+        dismissUi(app);
+        // The stock wake animation can finish after the voice activity has handed off playback.
+        musicDismissal = () -> {
+            musicDismissal = null;
+            if (!WakeService.ownsHardwareTurn()) dismissUi(app);
+        };
+        MAIN.postDelayed(musicDismissal, 800);
+    }
+
+    static void cancelMusicDismissal() {
+        if (musicDismissal != null) MAIN.removeCallbacks(musicDismissal);
+        musicDismissal = null;
+    }
+
+    private static void dismissUi(Context context) {
+        try { hideUi(context); }
+        catch (RemoteException | RuntimeException unavailable) { Log.w(WakeService.TAG, "native music UI unavailable"); }
+    }
+
     static void submit(Context context, String command) throws RemoteException {
+        cancelMusicDismissal();
         send(context, 15, command); // GenieApi.skillAttempt
     }
 
     static boolean speak(Context context, String text) throws RemoteException, JSONException {
+        cancelMusicDismissal();
         // GenieApi.playTTS starts a native announcement without reopening the microphone.
         JSONObject speech = new JSONObject().put("sessionId", -1).put("tts", text)
             .put("pkg", context.getPackageName()).put("wakeupType", 1).put("secretKey", "")

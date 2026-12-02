@@ -28,6 +28,8 @@ import java.util.UUID;
 public final class CountdownReceiver extends BroadcastReceiver {
     private static final String EXPIRE = "local.tgs2.qwenvoice.COUNTDOWN_DUE";
     private static final String CHANNEL = "countdowns";
+    private static final String MUSIC_TIMER = "qq-music-stop";
+    private static final String POMODORO_TIMER = "pomodoro";
 
     private static SharedPreferences store(Context context) {
         return context.getSharedPreferences("countdowns", Context.MODE_PRIVATE);
@@ -93,12 +95,65 @@ public final class CountdownReceiver extends BroadcastReceiver {
     private static String namedIn(SharedPreferences saved, String utterance) throws JSONException {
         String match = "";
         for (String id : saved.getAll().keySet()) {
+            if (MUSIC_TIMER.equals(id)) continue;
             String name = timerName(new JSONObject(saved.getString(id, "")).getString("label"));
             if (name.isEmpty() || !utterance.contains(name)) continue;
             if (!match.isEmpty() && !match.equals(name)) return "";
             match = name;
         }
         return match;
+    }
+
+    private static JSONObject start(Context context, SharedPreferences saved, String id, String label,
+                                    long seconds, String confirmation) throws JSONException {
+        long elapsed = SystemClock.elapsedRealtime() + seconds * 1000;
+        JSONObject timer = new JSONObject().put("label", label).put("seconds", seconds)
+            .put("boot", boot(context)).put("elapsed", elapsed).put("wall", System.currentTimeMillis() + seconds * 1000);
+        String previous = saved.getString(id, null);
+        if (!saved.edit().putString(id, timer.toString()).commit()) return result(false, "音箱无法保存这次计时。");
+        try {
+            arm(context, id, elapsed);
+        } catch (RuntimeException failure) {
+            saved.edit().putString(id, previous).commit();
+            return result(false, "系统未能启动计时。");
+        }
+        Log.i(WakeService.TAG, "countdown scheduled " + seconds + "s");
+        return result(true, confirmation);
+    }
+
+    static JSONObject executePreset(Context context, JSONObject args, boolean music) throws JSONException {
+        String action = args.optString("action");
+        String id = music ? MUSIC_TIMER : POMODORO_TIMER;
+        String name = music ? "QQ 音乐的睡眠定时" : "番茄钟";
+        SharedPreferences saved = store(context);
+        String entry = saved.getString(id, null);
+        switch (action) {
+            case "query":
+                if (entry == null) return result(true, "没有正在运行的" + name + "。");
+                JSONObject timer = new JSONObject(entry);
+                long left = Math.max(0, deadline(context, timer) - SystemClock.elapsedRealtime());
+                String label = music ? name : name + "的" + timer.getString("label") + "时间";
+                return result(true, label + "还剩" + duration((left + 999) / 1000) + "。");
+            case "cancel":
+                if (entry == null) return result(true, "没有正在运行的" + name + "。");
+                if (!saved.edit().remove(id).commit()) return result(false, "未能保存取消操作。");
+                context.getSystemService(AlarmManager.class).cancel(signal(context, id));
+                return result(true, "已取消" + name + "。");
+            default:
+                boolean isBreak = "break".equals(action);
+                if (music ? !"create".equals(action) : !isBreak && !"focus".equals(action)) {
+                    return result(false, "无法识别计时操作。");
+                }
+                long defaultSeconds = music ? 0 : isBreak ? 300 : 1500;
+                long seconds = args.optLong("seconds", defaultSeconds);
+                if (seconds <= 0 || seconds > 86400 || seconds != args.optDouble("seconds", defaultSeconds)) {
+                    return result(false, "请给一个不超过 24 小时的计时时长。");
+                }
+                String phase = isBreak ? "休息" : "专注";
+                String confirmation = music ? duration(seconds) + "后会停止 QQ 音乐。"
+                    : duration(seconds) + "的" + phase + "计时已经开始。";
+                return start(context, saved, id, music ? "" : phase, seconds, confirmation);
+        }
     }
 
     static JSONObject execute(Context context, JSONObject args, String utterance) throws JSONException {
@@ -111,19 +166,8 @@ public final class CountdownReceiver extends BroadcastReceiver {
         SharedPreferences saved = store(context);
         if ("create".equals(operation)) {
             if (seconds == 0) return result(false, "请告诉我倒计时时长。");
-            String id = UUID.randomUUID().toString();
-            long elapsed = SystemClock.elapsedRealtime() + seconds * 1000;
-            JSONObject timer = new JSONObject().put("label", label).put("seconds", seconds)
-                .put("boot", boot(context)).put("elapsed", elapsed).put("wall", System.currentTimeMillis() + seconds * 1000);
-            if (!saved.edit().putString(id, timer.toString()).commit()) return result(false, "音箱无法保存这个倒计时。");
-            try {
-                arm(context, id, elapsed);
-            } catch (RuntimeException failure) {
-                saved.edit().remove(id).commit();
-                return result(false, "系统未能启动倒计时。");
-            }
-            Log.i(WakeService.TAG, "countdown scheduled " + seconds + "s");
-            return result(true, duration(seconds) + label + "倒计时已经开始。");
+            return start(context, saved, UUID.randomUUID().toString(), label, seconds,
+                duration(seconds) + label + "倒计时已经开始。");
         }
 
         JSONArray matches = new JSONArray();
@@ -132,6 +176,7 @@ public final class CountdownReceiver extends BroadcastReceiver {
             label = namedIn(saved, utterance.isEmpty() ? args.optString("request") : utterance);
         }
         for (String id : saved.getAll().keySet()) {
+            if (MUSIC_TIMER.equals(id)) continue;
             JSONObject timer = new JSONObject(saved.getString(id, ""));
             String name = timerName(timer.getString("label"));
             long total = timer.getLong("seconds");
@@ -178,6 +223,11 @@ public final class CountdownReceiver extends BroadcastReceiver {
                 return;
             }
             saved.edit().remove(id).commit();
+            if (MUSIC_TIMER.equals(id)) {
+                JSONObject result = SpeakerTools.execute(context, SpeakerTools.CONTROL_MUSIC, "{\"action\":\"pause\"}");
+                Log.i(WakeService.TAG, result.optBoolean("ok") ? "music sleep timer paused QQ HD" : "music sleep timer could not pause QQ HD");
+                return;
+            }
             String message = timer.getString("label") + "倒计时结束了。";
             Log.i(WakeService.TAG, "countdown expired");
             // A local chime works even when the vendor's speech service is offline.

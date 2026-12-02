@@ -75,6 +75,12 @@ final class SpeechCaptions {
         main.postDelayed(hide, FINAL_HOLD_MS);
     }
 
+    void showReport(String text) {
+        reset();
+        strip.setText(text);
+        strip.setVisibility(View.VISIBLE);
+    }
+
     void reset() {
         main.removeCallbacks(hide);
         strip.setVisibility(View.GONE);

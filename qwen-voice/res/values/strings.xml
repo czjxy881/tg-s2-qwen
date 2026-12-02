@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">千问对话</string>
     <string name="qq_selection_name">QQ 音乐 HD 点歌</string>
-    <string name="qq_selection_description">收到点歌请求后，在 QQ 音乐 HD 的歌曲列表核对歌名和歌手并开始播放。</string>
+    <string name="qq_selection_description">在 QQ 音乐 HD 中点歌或播放收藏。开始播放后打开全屏播放器。</string>
 </resources>

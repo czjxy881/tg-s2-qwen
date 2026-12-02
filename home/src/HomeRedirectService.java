@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityEvent;
 
 public final class HomeRedirectService extends AccessibilityService {
     private static final String STOCK_PACKAGE = "com.alibaba.ailabs.genie.launcher";
+    private static final String S7_STOCK_PACKAGE = "com.alibaba.ailabs.genie.children";
     private static final String STOCK_HOME = STOCK_PACKAGE + ".activity.AdultHomeActivity";
     private long lastLaunch = -1000;
     private MusicScreenHold musicScreenHold;
@@ -28,8 +29,9 @@ public final class HomeRedirectService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        String eventPackage = String.valueOf(event.getPackageName());
         if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                || !STOCK_PACKAGE.equals(String.valueOf(event.getPackageName()))
+                || !(STOCK_PACKAGE.equals(eventPackage) || S7_STOCK_PACKAGE.equals(eventPackage))
                 || !STOCK_HOME.equals(String.valueOf(event.getClassName()))) return;
 
         long now = SystemClock.elapsedRealtime();

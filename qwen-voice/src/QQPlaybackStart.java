@@ -1,5 +1,6 @@
 package local.tgs2.qwenvoice;
 
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioAttributes;
@@ -12,8 +13,11 @@ import android.widget.Toast;
 
 import java.util.List;
 
-/** Keeps a cold QQ player alive in the foreground until its playback service accepts play. */
+/** Starts QQ HD's current queue and brings its full player forward. */
 final class QQPlaybackStart extends AudioManager.AudioPlaybackCallback implements Runnable {
+    private static final String PAGE = "open_the_first_page";
+    private static final int FAVORITES_PAGE = 4;
+    private static final int PLAYER_PAGE = 102;
     private static QQPlaybackStart pending;
     private final Context app;
     private final Intent play;
@@ -31,8 +35,8 @@ final class QQPlaybackStart extends AudioManager.AudioPlaybackCallback implement
         cancel();
         QQPlaybackStart start = new QQPlaybackStart(context, play);
         pending = start;
-        start.audio.registerAudioPlaybackCallback(start, start.main);
         try {
+            start.audio.registerAudioPlaybackCallback(start, start.main);
             start.app.sendBroadcast(play);
             start.main.postDelayed(start, 1400);
         } catch (RuntimeException failure) {
@@ -51,17 +55,18 @@ final class QQPlaybackStart extends AudioManager.AudioPlaybackCallback implement
     }
 
     @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> players) {
-        if (pending == this && musicPlaying(players)) cancel();
+        if (pending == this && musicPlaying(players)) showPlayingScreen();
     }
 
     @Override public void run() {
         if (pending != this) return;
-        if (musicPlaying(audio.getActivePlaybackConfigurations())) { cancel(); return; }
+        if (musicPlaying(audio.getActivePlaybackConfigurations())) {
+            showPlayingScreen();
+            return;
+        }
         try {
             if (attempts == 0) {
-                Intent launch = app.getPackageManager().getLaunchIntentForPackage(QQTrackPicker.QQ);
-                if (launch == null) throw new IllegalStateException("QQ HD launcher unavailable");
-                app.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                app.startActivity(launchIntent(app));
                 Log.i(WakeService.TAG, "opening cold QQ player");
             } else if (attempts <= 8) {
                 app.sendBroadcast(play);
@@ -72,6 +77,30 @@ final class QQPlaybackStart extends AudioManager.AudioPlaybackCallback implement
             attempts++;
             main.postDelayed(this, 2200);
         } catch (RuntimeException failure) { showFailure(); }
+    }
+
+    private void showPlayingScreen() {
+        cancel();
+        openPlayer(app);
+    }
+
+    private static Intent launchIntent(Context context) {
+        Intent launch = context.getPackageManager().getLaunchIntentForPackage(QQTrackPicker.QQ);
+        if (launch == null) throw new ActivityNotFoundException("QQ Music HD");
+        return launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    static void openFavorites(Context context) {
+        context.startActivity(launchIntent(context).putExtra(PAGE, FAVORITES_PAGE));
+    }
+
+    static void openPlayer(Context context) {
+        try {
+            context.startActivity(launchIntent(context).putExtra(PAGE, PLAYER_PAGE));
+            Log.i(WakeService.TAG, "opening QQ full player");
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            Toast.makeText(context, "暂时无法打开 QQ 音乐 HD 的全屏播放器", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void showFailure() {
